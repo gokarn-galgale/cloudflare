@@ -1,0 +1,101 @@
+name: MoviesDrive JSON Output
+
+on:
+  workflow_dispatch:
+    inputs:
+      tmdb_id:
+        description: "TMDB ID (e.g. 872585)"
+        required: true
+        default: "872585"
+        type: string
+      media_type:
+        description: "Media type"
+        required: true
+        default: "movie"
+        type: choice
+        options:
+          - movie
+          - tv
+      season:
+        description: "Season number (TV only)"
+        required: false
+        default: ""
+        type: string
+      episode:
+        description: "Episode number (TV only)"
+        required: false
+        default: ""
+        type: string
+  # Optional: uncomment to run automatically every 6 hours
+  # schedule:
+  #   - cron: "0 */6 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  fetch-streams:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run provider and generate JSON
+        id: scrape
+        env:
+          TMDB_ID: ${{ inputs.tmdb_id || '872585' }}
+          MEDIA_TYPE: ${{ inputs.media_type || 'movie' }}
+          SEASON: ${{ inputs.season }}
+          EPISODE: ${{ inputs.episode }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { getStreams } = require("./moviesdrive.js");
+
+            const tmdbId = process.env.TMDB_ID;
+            const mediaType = process.env.MEDIA_TYPE || "movie";
+            const season = process.env.SEASON ? Number(process.env.SEASON) : null;
+            const episode = process.env.EPISODE ? Number(process.env.EPISODE) : null;
+
+            getStreams(tmdbId, mediaType, season, episode)
+              .then((streams) => {
+                const json = JSON.stringify(streams, null, 2);
+                console.log(json);
+                fs.writeFileSync("streams.json", json);
+              })
+              .catch((err) => {
+                console.error(err);
+                process.exit(1);
+              });
+          '
+
+      - name: Publish JSON to Job Summary
+        run: |
+          {
+            echo "### Streams JSON Output"
+            echo '```json'
+            cat streams.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload streams.json artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: streams-json
+          path: streams.json
+
+      # Optional: uncomment to commit streams.json back to the repo
+      # so it can be fetched via raw.githubusercontent.com
+      # - name: Commit streams.json
+      #   run: |
+      #     git config user.name "github-actions[bot]"
+      #     git config user.email "github-actions[bot]@users.noreply.github.com"
+      #     git add streams.json
+      #     git diff --staged --quiet || git commit -m "Update streams.json"
+      #     git push
