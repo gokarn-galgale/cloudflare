@@ -6,7 +6,7 @@
 import crypto from 'crypto';
 
 // Constants from Python implementation
-const MAIN_URL = "https://api.inmoviebox.com";
+const MAIN_URL = "https://api6.aoneroom.com";
 const USER_AGENT = "com.community.mbox.in/50020042 (Linux; U; Android 16; en_IN; sdk_gphone64_x86_64; Build/BP22.250325.006; Cronet/133.0.6876.3)";
 const CLIENT_INFO = JSON.stringify({
   package_name: "com.community.mbox.in",
