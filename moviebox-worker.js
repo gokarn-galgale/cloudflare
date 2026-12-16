@@ -157,9 +157,25 @@ function buildUpstreamHeaders(clientRequest, meta) {
   return headers;
 }
 
+function isRawIpHostname(hostname) {
+  if (!hostname) return false;
+  const h = hostname.replace(/^\[|\]$/g, "");
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return true;
+  return h.includes(":");
+}
+
 async function fetchWithRedirects(url, method, headers, maxHops = 5) {
   let currentUrl = url;
   for (let i = 0; i <= maxHops; i++) {
+    const parsed = new URL(currentUrl);
+    if (isRawIpHostname(parsed.hostname)) {
+      const err = new Error(
+        `Cloudflare Error 1003: target host "${parsed.hostname}" is a raw IP address (Cloudflare Workers forbids fetch() to raw IPs). Use the Android APK proxy directly for IP-based streams, or point a domain DNS A record to this IP.`
+      );
+      err.code = "CF_1003_RAW_IP";
+      err.hopUrl = currentUrl;
+      throw err;
+    }
     const resp = await fetch(currentUrl, {
       method,
       headers,
@@ -177,15 +193,25 @@ async function fetchWithRedirects(url, method, headers, maxHops = 5) {
 }
 
 async function checkUpstreamDnsOr530(resp, finalUrl) {
-  if (resp.status !== 530) return null;
-  const body = await resp.text().catch(() => "");
+  if (resp.status !== 530 && resp.status !== 403) return null;
+  const ct = (resp.headers.get("Content-Type") || "").toLowerCase();
+  if (resp.status === 403 && !ct.includes("text/plain") && !ct.includes("text/html")) {
+    return null;
+  }
+  const cloned = resp.clone();
+  const body = await cloned.text().catch(() => "");
+  if (resp.status === 403 && !body.includes("1003")) return null;
+
+  const is1003 = body.includes("1003");
   const is1016 = body.includes("1016");
   return jsonResponse({
-    error: is1016
-      ? "Upstream returned Cloudflare Error 1016 (Origin DNS Error)"
-      : "Upstream returned Cloudflare HTTP 530 error",
+    error: is1003
+      ? "Cloudflare Error 1003 (Direct IP Access Not Allowed)"
+      : (is1016 ? "Cloudflare Error 1016 (Origin DNS Error)" : "Upstream returned Cloudflare HTTP 530 error"),
     targetUrl: finalUrl,
-    hint: "The target stream/M3U domain failed DNS resolution or has a broken CNAME on Cloudflare, or points to a private/local IP unreachable from Cloudflare Edge. Use the local Android APK proxy directly for LAN/private hosts, or verify the target domain resolves publicly.",
+    hint: is1003
+      ? "Cloudflare Workers cannot fetch raw IP addresses (including after a 302 redirect to an edge IP). Use the Android APK proxy directly (with Worker Relay OFF), or use a domain name."
+      : "The target stream/M3U domain failed DNS resolution or has a broken CNAME on Cloudflare, or points to a private/local IP unreachable from Cloudflare Edge.",
     upstreamBody: body.slice(0, 300),
   }, 502);
 }
@@ -216,7 +242,7 @@ async function handleVideoProxy(request, reqUrl, providedKey) {
   } catch (err) {
     return jsonResponse({
       error: "Upstream fetch failed: " + err.message,
-      targetUrl: validTarget.toString(),
+      targetUrl: err.hopUrl || validTarget.toString(),
     }, 502);
   }
 
@@ -309,7 +335,7 @@ async function handleM3uRewrite(request, reqUrl, providedKey) {
   } catch (err) {
     return jsonResponse({
       error: "M3U fetch failed: " + err.message,
-      targetUrl: validTarget.toString(),
+      targetUrl: err.hopUrl || validTarget.toString(),
     }, 502);
   }
 
